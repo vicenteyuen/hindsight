@@ -194,13 +194,16 @@ def _convert_row_from_oracle(columns: list[str], row: tuple) -> tuple:
             if _is_uuid_column(col):
                 try:
                     val = _uuid_mod.UUID(bytes=val)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.warning("Could not decode Oracle RAW(16) column %s as UUID: %s", col, e)
         elif isinstance(val, str) and col in _JSON_COL_NAMES:
             try:
                 val = json.loads(val)
-            except (json.JSONDecodeError, TypeError):
-                pass
+            except (json.JSONDecodeError, TypeError) as e:
+                # The raw string is passed through so the row is still usable, but
+                # callers expect a parsed object here and will fail further away
+                # from the cause — record where the malformed value came from.
+                logger.warning("Could not JSON-decode Oracle column %s: %s", col, e)
         result.append(val)
     return tuple(result)
 
@@ -770,6 +773,8 @@ class OracleConnection(DatabaseConnection):
                 if isinstance(parsed, list):
                     return parsed
             except (json.JSONDecodeError, TypeError):
+                # A plain (non-JSON) string is a normal scalar param here, so this
+                # is expected control flow rather than an error worth logging.
                 pass
         if isinstance(val, (list, tuple)):
             return list(val)
@@ -916,15 +921,15 @@ class OracleConnection(DatabaseConnection):
             if isinstance(val, str) and len(val) == 32 and _is_uuid_column(clean_col):
                 try:
                     val = _uuid_mod.UUID(val)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.warning("Could not decode Oracle column %s as UUID: %s", clean_col, e)
 
             # Auto-parse JSON strings for known JSON columns
             if isinstance(val, str) and clean_col in _JSON_COL_NAMES:
                 try:
                     val = json.loads(val)
-                except (json.JSONDecodeError, TypeError):
-                    pass
+                except (json.JSONDecodeError, TypeError) as e:
+                    logger.warning("Could not JSON-decode Oracle column %s: %s", clean_col, e)
 
             # Auto-parse timestamp strings for columns ending in _at.
             # Oracle returns timestamps as strings; ensure they are
@@ -937,8 +942,10 @@ class OracleConnection(DatabaseConnection):
                     val = datetime.datetime.fromisoformat(val)
                     if val.tzinfo is None:
                         val = val.replace(tzinfo=datetime.timezone.utc)
-                except (ValueError, TypeError):
-                    pass
+                except (ValueError, TypeError) as e:
+                    # Leaving the string in place produces naive/aware comparison
+                    # errors downstream (entity_resolver temporal scoring).
+                    logger.warning("Could not parse Oracle timestamp column %s: %s", clean_col, e)
 
             row[clean_col] = val
 
@@ -1170,8 +1177,8 @@ class OracleConnection(DatabaseConnection):
                 if isinstance(val, str) and len(val) == 32:
                     try:
                         return _uuid_mod.UUID(val)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.warning("Could not decode returned Oracle value as UUID: %s", e)
                 return val
 
             row = await cursor.fetchone()
@@ -1181,7 +1188,8 @@ class OracleConnection(DatabaseConnection):
             if isinstance(val, bytes) and len(val) == 16:
                 try:
                     return _uuid_mod.UUID(bytes=val)
-                except Exception:
+                except Exception as e:
+                    logger.warning("Could not decode fetched Oracle RAW(16) value as UUID: %s", e)
                     return val
             return val
         finally:

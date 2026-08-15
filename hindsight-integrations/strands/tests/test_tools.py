@@ -385,6 +385,31 @@ class TestRetainTool:
         result = _call_tool(t, content="content")
         assert result == "Memory stored successfully."
 
+    def test_retain_transient_bank_failure_is_retried(self):
+        """A non-conflict failure leaves the bank unmarked so the next call retries."""
+        client = _mock_client()
+        client.create_bank.side_effect = [RuntimeError("connection refused"), None]
+        t = self._retain_tool(client)
+        _call_tool(t, content="first")
+        _call_tool(t, content="second")
+        assert client.create_bank.call_count == 2
+
+    def test_retain_transient_bank_failure_is_logged(self, caplog):
+        client = _mock_client()
+        client.create_bank.side_effect = RuntimeError("connection refused")
+        t = self._retain_tool(client)
+        with caplog.at_level(logging.WARNING, logger="hindsight_strands.tools"):
+            _call_tool(t, content="content")
+        assert "Bank creation failed for my-bank" in caplog.text
+
+    def test_retain_bank_already_exists_is_not_retried(self):
+        client = _mock_client()
+        client.create_bank.side_effect = Exception("already exists")
+        t = self._retain_tool(client)
+        _call_tool(t, content="first")
+        _call_tool(t, content="second")
+        assert client.create_bank.call_count == 1
+
     def test_retain_failure_raises_hindsight_error(self):
         client = _mock_client()
         client.retain.side_effect = RuntimeError("network error")

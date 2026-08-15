@@ -243,8 +243,10 @@ class LocalSTCrossEncoder(CrossEncoderModel):
                     XLMRobertaEmbeddings.create_position_ids_from_input_ids,
                 )
                 logger.info("Reranker: applied transformers 5.x compatibility patch for XLM-RoBERTa")
-        except Exception:
-            pass
+        except Exception as e:
+            # Not every install needs the patch, but when the patch itself fails the
+            # model load below dies with an opaque AttributeError — log the cause.
+            logger.debug(f"Reranker: XLM-RoBERTa compatibility patch not applied: {e}")
 
         # Suppress verbose transformers warnings during model loading
         # This suppresses the "UNEXPECTED" warnings from CrossEncoder which are harmless

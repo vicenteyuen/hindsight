@@ -160,8 +160,15 @@ def create_hindsight_tools(
         try:
             resolved_client.create_bank(bank_id=bid, name=bid)
             created_banks.add(bid)
-        except Exception:
-            created_banks.add(bid)
+        except Exception as e:
+            err_str = str(e).lower()
+            if "already exists" in err_str or "409" in err_str or "conflict" in err_str:
+                created_banks.add(bid)
+                logger.debug(f"Bank already exists: {bid}")
+            else:
+                # Transient error (auth, network, server) — don't mark as created so
+                # the next call retries instead of silently using a missing bank.
+                logger.warning(f"Bank creation failed for {bid}: {e}")
 
     tools = []
 

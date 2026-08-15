@@ -1895,11 +1895,13 @@ class MemoryEngine(MemoryEngineInterface):
                 # and lose the "not a failure" semantics entirely.
                 raise
             except Exception as e:
-                logger.error(f"Task execution failed: {task_type}, error: {e}")
                 import traceback
 
                 error_traceback = traceback.format_exc()
-                traceback.print_exc()
+                # exc_info emits the traceback through logging; the previous
+                # traceback.print_exc() sent it to stderr, where deployments that
+                # only collect logger output lost it entirely.
+                logger.error(f"Task execution failed: {task_type}, error: {e}", exc_info=True)
 
                 if task_type == "file_convert_retain":
                     # Non-retryable: mark as failed immediately.
