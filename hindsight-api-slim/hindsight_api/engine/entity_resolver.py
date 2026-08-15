@@ -88,6 +88,14 @@ class _CooccurrencePair:
     event_date: datetime | None = None
 
 
+@dataclass
+class _CandidateIndex:
+    """Similarity candidates grouped per query text, plus their co-occurring names."""
+
+    all_candidates: dict[str, list]
+    cooccurrence_map: dict[str, set[str]]
+
+
 # Load spaCy model (singleton)
 _nlp = None
 
@@ -440,7 +448,25 @@ class EntityResolver:
             except Exception:
                 logger.warning("Failed to reset pg_trgm similarity threshold after candidate lookup", exc_info=True)
 
-        # Group candidates by query_text
+        index = await self._index_candidates(conn, rows, entity_texts)
+
+        return await self._resolve_from_candidates(
+            conn,
+            bank_id,
+            entities_data,
+            unit_event_date,
+            index.all_candidates,
+            index.cooccurrence_map,
+            taxonomy_lookup,
+            labels_cfg,
+        )
+
+    async def _index_candidates(self, conn: Any, rows: list, entity_texts: list[str]) -> _CandidateIndex:
+        """Group similarity-lookup rows by query text and load their co-occurring names.
+
+        Shared by the pg_trgm and Oracle Jaro-Winkler strategies: both return the
+        same candidate columns, only the similarity predicate differs.
+        """
         all_candidates: dict[str, list] = {t: [] for t in entity_texts}
         candidate_ids: set = set()
         for row in rows:
@@ -453,7 +479,6 @@ class EntityResolver:
         # Fetch co-occurrences only for the candidate entities (not all bank entities)
         cooccurrence_map: dict[str, set[str]] = {}
         if candidate_ids:
-            candidate_id_list = list(candidate_ids)
             cooc_rows = await conn.fetch(
                 f"""
                 SELECT ec.entity_id_1, ec.entity_id_2
@@ -461,13 +486,11 @@ class EntityResolver:
                 WHERE ec.entity_id_1 = ANY($1::uuid[])
                    OR ec.entity_id_2 = ANY($1::uuid[])
                 """,
-                candidate_id_list,
+                list(candidate_ids),
             )
             # Build name lookup for co-occurrence mapping
             id_to_name = {
-                row["id"]: row["canonical_name"].lower()
-                for cands in all_candidates.values()
-                for row in [{"id": c[0], "canonical_name": c[1]} for c in cands]
+                candidate[0]: candidate[1].lower() for candidates in all_candidates.values() for candidate in candidates
             }
             for row in cooc_rows:
                 eid1, eid2 = row["entity_id_1"], row["entity_id_2"]
@@ -480,16 +503,7 @@ class EntityResolver:
                 if eid1 in id_to_name:
                     cooccurrence_map[eid2].add(id_to_name[eid1])
 
-        return await self._resolve_from_candidates(
-            conn,
-            bank_id,
-            entities_data,
-            unit_event_date,
-            all_candidates,
-            cooccurrence_map,
-            taxonomy_lookup,
-            labels_cfg,
-        )
+        return _CandidateIndex(all_candidates=all_candidates, cooccurrence_map=cooccurrence_map)
 
     async def _resolve_entities_batch_oracle_fuzzy(
         self,
@@ -546,53 +560,15 @@ class EntityResolver:
             self.entity_lookup = "full"
             return await self._resolve_entities_batch_full(conn, bank_id, entities_data, unit_event_date)
 
-        # Group candidates by query_text (same structure as trigram strategy)
-        all_candidates: dict[str, list] = {t: [] for t in entity_texts}
-        candidate_ids: set = set()
-        for row in rows:
-            query_text = row["query_text"]
-            all_candidates[query_text].append(
-                (row["id"], row["canonical_name"], row["metadata"], row["last_seen"], row["mention_count"])
-            )
-            candidate_ids.add(row["id"])
-
-        # Fetch co-occurrences only for the candidate entities (not all bank entities)
-        cooccurrence_map: dict[str, set[str]] = {}
-        if candidate_ids:
-            candidate_id_list = list(candidate_ids)
-            cooc_rows = await conn.fetch(
-                f"""
-                SELECT ec.entity_id_1, ec.entity_id_2
-                FROM {fq_table("entity_cooccurrences")} ec
-                WHERE ec.entity_id_1 = ANY($1::uuid[])
-                   OR ec.entity_id_2 = ANY($1::uuid[])
-                """,
-                candidate_id_list,
-            )
-            # Build name lookup for co-occurrence mapping
-            id_to_name = {
-                row["id"]: row["canonical_name"].lower()
-                for cands in all_candidates.values()
-                for row in [{"id": c[0], "canonical_name": c[1]} for c in cands]
-            }
-            for row in cooc_rows:
-                eid1, eid2 = row["entity_id_1"], row["entity_id_2"]
-                if eid1 not in cooccurrence_map:
-                    cooccurrence_map[eid1] = set()
-                if eid2 not in cooccurrence_map:
-                    cooccurrence_map[eid2] = set()
-                if eid2 in id_to_name:
-                    cooccurrence_map[eid1].add(id_to_name[eid2])
-                if eid1 in id_to_name:
-                    cooccurrence_map[eid2].add(id_to_name[eid1])
+        index = await self._index_candidates(conn, rows, entity_texts)
 
         return await self._resolve_from_candidates(
             conn,
             bank_id,
             entities_data,
             unit_event_date,
-            all_candidates,
-            cooccurrence_map,
+            index.all_candidates,
+            index.cooccurrence_map,
             taxonomy_lookup,
             labels_cfg,
         )

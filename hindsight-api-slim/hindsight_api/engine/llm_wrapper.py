@@ -746,6 +746,46 @@ class LLMProvider:
         """
         await self._provider_impl.verify_connection()
 
+    def _record_call_failure(
+        self, scope: str, messages: list[dict[str, Any]], call_start: float, error: Exception
+    ) -> None:
+        """Record a failed provider call on the GenAI recorder.
+
+        Providers record their own successful calls, so only failures are
+        forwarded here. The provider call may have succeeded (and incurred token
+        cost) before local parsing/validation raised, so the provider-reported
+        usage stashed in the contextvar is attached when available.
+        """
+        from ..tracing import get_span_recorder
+        from .llm_trace import current_response_usage
+
+        usage = current_response_usage()
+        get_span_recorder().record_llm_call(
+            provider=self.provider,
+            model=self.model,
+            scope=scope,
+            messages=messages,
+            response_content=None,
+            input_tokens=usage.input_tokens if usage else 0,
+            output_tokens=usage.output_tokens if usage else 0,
+            cached_tokens=usage.cached_tokens if usage else 0,
+            duration=time.monotonic() - call_start,
+            error=error,
+        )
+
+    def _sync_mock_calls(self) -> None:
+        """Mirror the mock provider's call log onto the wrapper.
+
+        Backward compatibility: existing tests read LLMProvider._mock_calls.
+        """
+        if self.provider != "mock":
+            return
+
+        from .providers.mock_llm import MockLLM
+
+        if isinstance(self._provider_impl, MockLLM):
+            self._mock_calls = self._provider_impl.get_mock_calls()
+
     async def call(
         self,
         messages: list[dict[str, str]],
@@ -808,13 +848,10 @@ class LLMProvider:
         strict_schema = strict_schema or get_config().llm_strict_schema
 
         # LLM call observability flows through the OTel GenAI recorder
-        # (tracing.get_span_recorder().record_llm_call). Provider implementations
-        # record successful calls; we forward failures here since they don't.
-        # The requested params are stashed in a contextvar (only what the caller
-        # actually set) so the recorder can attach them to either path.
-        from ..tracing import get_span_recorder
+        # (see _record_call_failure). The requested params are stashed in a
+        # contextvar (only what the caller actually set) so the recorder can
+        # attach them to either path.
         from .llm_trace import (
-            current_response_usage,
             reset_request_context,
             reset_response_usage,
             set_request_context,
@@ -860,32 +897,10 @@ class LLMProvider:
                         **cache_kwarg,
                     )
                 except Exception as e:
-                    # The provider call may have succeeded (and incurred token
-                    # cost) before local parsing/validation raised; attach the
-                    # provider-reported usage to the error trace when available.
-                    usage = current_response_usage()
-                    get_span_recorder().record_llm_call(
-                        provider=self.provider,
-                        model=self.model,
-                        scope=scope,
-                        messages=messages,
-                        response_content=None,
-                        input_tokens=usage.input_tokens if usage else 0,
-                        output_tokens=usage.output_tokens if usage else 0,
-                        cached_tokens=usage.cached_tokens if usage else 0,
-                        duration=time.monotonic() - call_start,
-                        error=e,
-                    )
+                    self._record_call_failure(scope, messages, call_start, e)
                     raise
 
-                # Backward compatibility: Update mock call tracking for mock provider
-                # This allows existing tests using LLMProvider._mock_calls to continue working
-                if self.provider == "mock":
-                    from .providers.mock_llm import MockLLM
-
-                    if isinstance(self._provider_impl, MockLLM):
-                        # Sync the mock calls from provider implementation to wrapper
-                        self._mock_calls = self._provider_impl.get_mock_calls()
+                self._sync_mock_calls()
         finally:
             reset_request_context(request_token)
             reset_response_usage(usage_token)
@@ -927,9 +942,7 @@ class LLMProvider:
         set_stage(f"llm.{self.provider}.{scope}+tools")
 
         # Failures forwarded to the GenAI recorder; successes recorded by providers.
-        from ..tracing import get_span_recorder
         from .llm_trace import (
-            current_response_usage,
             reset_request_context,
             reset_response_usage,
             set_request_context,
@@ -972,32 +985,10 @@ class LLMProvider:
                         **cache_kwarg,
                     )
                 except Exception as e:
-                    # The provider call may have succeeded (and incurred token
-                    # cost) before local parsing/validation raised; attach the
-                    # provider-reported usage to the error trace when available.
-                    usage = current_response_usage()
-                    get_span_recorder().record_llm_call(
-                        provider=self.provider,
-                        model=self.model,
-                        scope=scope,
-                        messages=messages,
-                        response_content=None,
-                        input_tokens=usage.input_tokens if usage else 0,
-                        output_tokens=usage.output_tokens if usage else 0,
-                        cached_tokens=usage.cached_tokens if usage else 0,
-                        duration=time.monotonic() - call_start,
-                        error=e,
-                    )
+                    self._record_call_failure(scope, messages, call_start, e)
                     raise
 
-                # Backward compatibility: Update mock call tracking for mock provider
-                # This allows existing tests using LLMProvider._mock_calls to continue working
-                if self.provider == "mock":
-                    from .providers.mock_llm import MockLLM
-
-                    if isinstance(self._provider_impl, MockLLM):
-                        # Sync the mock calls from provider implementation to wrapper
-                        self._mock_calls = self._provider_impl.get_mock_calls()
+                self._sync_mock_calls()
         finally:
             reset_request_context(request_token)
             reset_response_usage(usage_token)
