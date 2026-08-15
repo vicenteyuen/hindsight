@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import secrets
 from contextvars import ContextVar
 
 from fastmcp import FastMCP
@@ -422,7 +423,7 @@ class MCPMiddleware:
             if not auth_token:
                 await self._send_error(send, 401, "Authorization header required")
                 return
-            if auth_token != MCP_AUTH_TOKEN:
+            if not secrets.compare_digest(auth_token, MCP_AUTH_TOKEN):
                 await self._send_error(send, 401, "Invalid authentication token")
                 return
             # Legacy mode: mark as pre-authenticated so tenant extension won't re-validate

@@ -1,5 +1,7 @@
 """Built-in tenant extension implementations."""
 
+import secrets
+
 from hindsight_api.config import get_config
 from hindsight_api.extensions.tenant import AuthenticationError, Tenant, TenantContext, TenantExtension
 from hindsight_api.models import RequestContext
@@ -62,15 +64,16 @@ class ApiKeyTenantExtension(TenantExtension):
 
     def __init__(self, config: dict[str, str]):
         super().__init__(config)
-        self.expected_api_key = config.get("api_key")
-        if not self.expected_api_key:
+        expected_api_key = config.get("api_key")
+        if not expected_api_key:
             raise ValueError("HINDSIGHT_API_TENANT_API_KEY is required when using ApiKeyTenantExtension")
+        self.expected_api_key: str = expected_api_key
         # Allow disabling MCP auth for backwards compatibility
         self.mcp_auth_disabled = config.get("mcp_auth_disabled", "").lower() in ("true", "1", "yes")
 
     async def authenticate(self, context: RequestContext) -> TenantContext:
         """Validate API key and return configured schema context."""
-        if context.api_key != self.expected_api_key:
+        if not context.api_key or not secrets.compare_digest(context.api_key, self.expected_api_key):
             raise AuthenticationError("Invalid API key")
         return TenantContext(schema_name=get_config().database_schema)
 

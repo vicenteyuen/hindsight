@@ -20,6 +20,9 @@ node_modules/
 docker-compose.yml
 docker-compose.override.yml
 
+# Marimo notebook session keys
+.sesskey
+
 # IDE
 .idea/
 .vscode/
