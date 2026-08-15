@@ -14,6 +14,7 @@ from collections.abc import Awaitable
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Literal, TypeVar
+from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.gzip import GZipMiddleware
@@ -2843,10 +2844,28 @@ class VersionResponse(BaseModel):
 from hindsight_api.webhooks.models import WebhookHttpConfig
 
 
+def _validate_webhook_url(url: str) -> str:
+    """Ensure a webhook destination is an absolute http(s) URL with a hostname."""
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("Webhook URL must use the http or https scheme")
+    if not parsed.hostname:
+        raise ValueError("Webhook URL must include a hostname")
+    if parsed.username or parsed.password:
+        raise ValueError("Webhook URL must not contain embedded credentials")
+    return url.strip()
+
+
 class CreateWebhookRequest(BaseModel):
     """Request model for registering a webhook."""
 
     url: str = Field(description="HTTP(S) endpoint URL to deliver events to")
+
+    @field_validator("url")
+    @classmethod
+    def _check_url(cls, v: str) -> str:
+        return _validate_webhook_url(v)
+
     secret: str | None = Field(default=None, description="HMAC-SHA256 signing secret (optional)")
     event_types: list[str] = Field(
         default=["consolidation.completed"],
@@ -2877,6 +2896,12 @@ class UpdateWebhookRequest(BaseModel):
     """Request model for updating a webhook. Only provided fields are updated."""
 
     url: str | None = Field(default=None, description="HTTP(S) endpoint URL")
+
+    @field_validator("url")
+    @classmethod
+    def _check_url(cls, v: str | None) -> str | None:
+        return None if v is None else _validate_webhook_url(v)
+
     secret: str | None = Field(
         default=None, description="HMAC-SHA256 signing secret. Omit to keep existing; send null to clear."
     )

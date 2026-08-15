@@ -15,6 +15,7 @@ import functools
 import inspect
 import json
 import logging
+import re
 import sys
 import time
 import uuid
@@ -139,6 +140,16 @@ def fq_table(table_name: str) -> str:
     from .schema import fq_table as _fq_table
 
     return _fq_table(table_name)
+
+
+_UNSAFE_STORAGE_CHARS = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def _safe_storage_filename(filename: str | None) -> str:
+    """Reduce an uploaded filename to a single safe object-storage path segment."""
+    name = (filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    name = _UNSAFE_STORAGE_CHARS.sub("_", name).lstrip(".")
+    return name[:255] or "upload"
 
 
 def _json_default(obj: Any) -> str:
@@ -12390,7 +12401,10 @@ class MemoryEngine(MemoryEngineInterface):
         operation_ids = []
         for item, file, file_data in files_data:
             # Generate storage key
-            storage_key = f"banks/{bank_id}/files/{item['document_id']}/{file.filename}"
+            storage_key = (
+                f"banks/{bank_id}/files/{_safe_storage_filename(item['document_id'])}/"
+                f"{_safe_storage_filename(file.filename)}"
+            )
 
             # Store file in object storage
             await self._file_storage.store(
