@@ -181,9 +181,15 @@ class HindsightTools(Toolkit):
         try:
             self._client.create_bank(bank_id=bank_id, name=bank_id)
             self._created_banks.add(bank_id)
-        except Exception:
-            # Bank may already exist — that's fine
-            self._created_banks.add(bank_id)
+        except Exception as e:
+            err_str = str(e).lower()
+            if "already exists" in err_str or "409" in err_str or "conflict" in err_str:
+                self._created_banks.add(bank_id)
+                logger.debug(f"Bank already exists: {bank_id}")
+            else:
+                # Transient error (auth, network, server) — don't mark as created so
+                # the next call retries instead of silently using a missing bank.
+                logger.warning(f"Bank creation failed for {bank_id}: {e}")
 
     def retain_memory(self, run_context: RunContext, content: str) -> str:
         """Store information to long-term memory for later retrieval.

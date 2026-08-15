@@ -13,7 +13,6 @@ import io
 import json
 import logging
 import time
-import traceback
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
@@ -209,6 +208,10 @@ class WorkerPoller:
         # Rotation offset for per-tenant fair claiming. Advances past the last
         # schema we serviced so a busy tenant can't monopolize the poll order.
         self._next_schema_idx: int = 0
+        # Schemas whose active-work probe already failed and was logged. Used to
+        # log once per outage instead of on every poll (the loop runs every
+        # poll_interval_ms, so an unconditional log would flood the output).
+        self._probe_failed_schemas: set[str | None] = set()
 
     @staticmethod
     def _normalize_poll_schema(schema: str | None) -> str | None:
@@ -274,8 +277,15 @@ class WorkerPoller:
                 )
                 if has_work:
                     active.add(schema)
-            except Exception:
-                pass
+                self._probe_failed_schemas.discard(schema)
+            except Exception as e:
+                # A failing probe drops the schema from this scan, so its pending
+                # work is not claimed at all this round. Surface it — previously
+                # this was swallowed, making a permanently broken schema (missing
+                # table, revoked grant) look like an idle one.
+                if schema not in self._probe_failed_schemas:
+                    self._probe_failed_schemas.add(schema)
+                    logger.warning("Active-work probe failed for schema %s, skipping it: %s", schema, e)
         return active
 
     async def _get_available_slots(self) -> SlotAvailability:
@@ -757,8 +767,9 @@ class WorkerPoller:
             # Retry is not a terminal outcome — do not record a completion.
             await self._schedule_retry(task.operation_id, e.retry_at, str(e), task.schema)
         except Exception as e:
-            logger.error(f"Task {task.operation_id} failed: {e}")
-            traceback.print_exc()
+            # exc_info routes the traceback through logging (print_exc wrote it to
+            # stderr, where it was lost in deployments that only collect logs).
+            logger.error(f"Task {task.operation_id} failed: {e}", exc_info=True)
             await self._mark_failed(task.operation_id, str(e), task.schema)
             terminal_success = False
 
@@ -958,8 +969,7 @@ class WorkerPoller:
                 logger.info(f"Worker {self._worker_id} polling loop cancelled")
                 break
             except Exception as e:
-                logger.error(f"Worker {self._worker_id} error in polling loop: {e}")
-                traceback.print_exc()
+                logger.error(f"Worker {self._worker_id} error in polling loop: {e}", exc_info=True)
                 # Backoff on error
                 await asyncio.sleep(1)
 
@@ -1096,8 +1106,9 @@ class WorkerPoller:
                             GROUP BY operation_type
                             """
                         )
-                    except Exception:
+                    except Exception as e:
                         # Schema may be partially provisioned (table missing).
+                        logger.debug("Pending breakdown query failed for %s: %s", table, e)
                         breakdown_rows = []
                     for br in breakdown_rows:
                         op_type = br["operation_type"] or "unknown"
@@ -1119,7 +1130,8 @@ class WorkerPoller:
                             GROUP BY worker_id
                             """
                         )
-                    except Exception:
+                    except Exception as e:
+                        logger.debug("Processing-count query failed for %s: %s", table, e)
                         worker_rows = []
                     for wr in worker_rows:
                         wid = wr["worker_id"] or "unknown"

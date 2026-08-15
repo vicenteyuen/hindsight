@@ -84,6 +84,51 @@ def test_metric_operation_label_normalises_retain_variants():
     assert _metric_operation_label(None) == "unknown"
 
 
+class TestActiveSchemaProbeFailures:
+    """A failing per-schema EXISTS probe is logged once per outage (no DB)."""
+
+    def _make_poller(self):
+        from hindsight_api.worker import WorkerPoller
+
+        return WorkerPoller(backend=MagicMock(), worker_id="w-test", executor=AsyncMock())
+
+    def _make_conn(self, side_effect):
+        conn = MagicMock()
+        conn.fetchval = AsyncMock(side_effect=side_effect)
+        return conn
+
+    @pytest.mark.asyncio
+    async def test_failing_probe_is_logged_and_schema_skipped(self, caplog):
+        poller = self._make_poller()
+        conn = self._make_conn([RuntimeError("relation does not exist"), True])
+
+        with caplog.at_level("WARNING", logger="hindsight_api.worker.poller"):
+            active = await poller._scan_active_schemas_by_exists(conn, ["broken", "healthy"])
+
+        assert active == {"healthy"}
+        assert "Active-work probe failed for schema broken" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_repeated_failure_logs_once_until_recovery(self, caplog):
+        poller = self._make_poller()
+        conn = self._make_conn(RuntimeError("boom"))
+
+        with caplog.at_level("WARNING", logger="hindsight_api.worker.poller"):
+            await poller._scan_active_schemas_by_exists(conn, ["broken"])
+            await poller._scan_active_schemas_by_exists(conn, ["broken"])
+
+        assert caplog.text.count("Active-work probe failed for schema broken") == 1
+
+        # Recovery clears the dedupe state so a later outage is logged again.
+        conn.fetchval = AsyncMock(return_value=False)
+        await poller._scan_active_schemas_by_exists(conn, ["broken"])
+        conn.fetchval = AsyncMock(side_effect=RuntimeError("boom"))
+        with caplog.at_level("WARNING", logger="hindsight_api.worker.poller"):
+            await poller._scan_active_schemas_by_exists(conn, ["broken"])
+
+        assert caplog.text.count("Active-work probe failed for schema broken") == 2
+
+
 class TestWorkerOperationMetrics:
     """_execute_task_inner emits operation metrics on terminal outcomes only (no DB)."""
 

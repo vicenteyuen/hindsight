@@ -2205,8 +2205,10 @@ async def extract_facts_from_contents_batch_api(
                     elif isinstance(ent, dict) and "text" in ent:
                         try:
                             validated_entities.append(Entity.model_validate(ent))
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            # Mirrors the non-batch path: a dropped entity means the
+                            # fact loses a graph link, so make it visible.
+                            logger.warning(f"Invalid entity {ent}: {e}")
 
             # Post-process label entities from structured labels object
             entity_labels_raw = getattr(config, "entity_labels", None)
@@ -2274,14 +2276,17 @@ async def extract_facts_from_contents_batch_api(
                         if target_idx is None or relation_type is None:
                             continue
                         if target_idx < 0 or target_idx >= i:
+                            logger.debug(
+                                f"Invalid target_index {target_idx} for fact {i} (must be 0 to {i - 1}). Skipping."
+                            )
                             continue
 
                         try:
                             validated_relations.append(
                                 CausalRelation(target_fact_index=target_idx, relation_type=relation_type)
                             )
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            logger.debug(f"Invalid causal relation {rel}: {e}")
 
                 if validated_relations:
                     fact_data["causal_relations"] = validated_relations

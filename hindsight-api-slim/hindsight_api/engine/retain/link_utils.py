@@ -498,10 +498,9 @@ async def create_temporal_links_batch_per_fact(
         return len(links)
 
     except Exception as e:
-        logger.error(f"Failed to create temporal links: {str(e)}")
-        import traceback
-
-        traceback.print_exc()
+        # exc_info keeps the traceback in the log stream; the previous
+        # traceback.print_exc() wrote it to stderr where log collectors miss it.
+        logger.error(f"Failed to create temporal links: {str(e)}", exc_info=True)
         raise
 
 
@@ -763,10 +762,7 @@ async def create_semantic_links_batch(
         return len(all_links)
 
     except Exception as e:
-        logger.error(f"Failed to create semantic links: {str(e)}")
-        import traceback
-
-        traceback.print_exc()
+        logger.error(f"Failed to create semantic links: {str(e)}", exc_info=True)
         raise
 
 
@@ -843,8 +839,5 @@ async def create_causal_links_batch(
         return len(links)
 
     except Exception as e:
-        logger.error(f"Failed to create causal links: {str(e)}")
-        import traceback
-
-        traceback.print_exc()
+        logger.error(f"Failed to create causal links: {str(e)}", exc_info=True)
         raise

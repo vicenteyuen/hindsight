@@ -505,6 +505,40 @@ class TestEnsureBank:
         assert "bank-alice" in bank_ids
         assert "bank-bob" in bank_ids
 
+    def test_transient_bank_creation_failure_is_retried(self):
+        """A non-conflict failure leaves the bank unmarked so the next call retries."""
+        client = _mock_client()
+        client.create_bank.side_effect = [RuntimeError("connection refused"), None]
+        toolkit = HindsightTools(bank_id="test", client=client)
+        ctx = _mock_run_context()
+
+        toolkit.retain_memory(ctx, "first")
+        toolkit.retain_memory(ctx, "second")
+
+        assert client.create_bank.call_count == 2
+
+    def test_transient_bank_creation_failure_is_logged(self, caplog):
+        client = _mock_client()
+        client.create_bank.side_effect = RuntimeError("connection refused")
+        toolkit = HindsightTools(bank_id="test", client=client)
+        ctx = _mock_run_context()
+
+        with caplog.at_level(logging.WARNING, logger="hindsight_agno.tools"):
+            toolkit.retain_memory(ctx, "content")
+
+        assert "Bank creation failed for test" in caplog.text
+
+    def test_already_exists_failure_is_not_retried(self):
+        client = _mock_client()
+        client.create_bank.side_effect = RuntimeError("bank already exists")
+        toolkit = HindsightTools(bank_id="test", client=client)
+        ctx = _mock_run_context()
+
+        toolkit.retain_memory(ctx, "first")
+        toolkit.retain_memory(ctx, "second")
+
+        assert client.create_bank.call_count == 1
+
     def test_recall_does_not_create_bank(self):
         """Recall doesn't call _ensure_bank (only retain does)."""
         client = _mock_client()

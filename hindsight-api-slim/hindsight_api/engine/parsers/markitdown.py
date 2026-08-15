@@ -150,8 +150,10 @@ class MarkitdownParser(FileParser):
             # Clean up temp file
             try:
                 Path(tmp_path).unlink()
-            except Exception:
-                pass
+            except Exception as e:
+                # Cleanup failure must not mask the parse result, but a repeatedly
+                # failing unlink fills the temp dir, so it needs to be visible.
+                logger.warning(f"Failed to remove temp file {tmp_path}: {e}")
 
     @staticmethod
     def _is_image_file(filename: str) -> bool:

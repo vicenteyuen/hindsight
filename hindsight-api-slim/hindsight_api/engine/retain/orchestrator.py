@@ -778,8 +778,11 @@ async def retain_batch(
                     recovered = meta.get("document_ids") or []
                     if recovered:
                         effective_doc_id = recovered[0]
-        except Exception:
-            pass
+        except Exception as e:
+            # Falling through generates a fresh document id below, so a retry of
+            # this operation would write to a different document than the first
+            # attempt. Log it: a silent failure here looks like duplicated data.
+            logger.warning("Could not recover document_id for operation %s: %s", operation_id, e)
     if not effective_doc_id:
         effective_doc_id = str(uuid.uuid4())
 
@@ -1163,8 +1166,10 @@ async def _streaming_retain_batch(
                         f"[streaming] RECOVERY: found {len(existing_chunk_hashes)} already-committed chunks — "
                         f"will skip matching and preserve existing data"
                     )
-    except Exception:
-        pass  # If we can't load, just process all chunks
+    except Exception as e:
+        # Not fatal: without the recovery info every chunk is re-processed, which
+        # is correct but re-does LLM work. Log so the extra cost is explainable.
+        logger.warning("Could not load existing chunks for document %s: %s", effective_doc_id, e)
 
     # ---------------------------------------------------------------------------
     # Document tracking is DEFERRED to the first consumer batch TXN.
